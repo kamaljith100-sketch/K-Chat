@@ -257,7 +257,19 @@ private fun AuthScreen(auth: FirebaseAuth) {
                 }
                 task.addOnCompleteListener {
                     loading = false
-                    if (!it.isSuccessful) error = it.exception?.localizedMessage ?: "Sign in failed."
+                    if (!it.isSuccessful) {
+                        val details = it.exception?.localizedMessage.orEmpty()
+                        error = when {
+                            details.contains("CONFIGURATION_NOT_FOUND", ignoreCase = true) ||
+                                details.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ->
+                                "Email/Password sign-in is not enabled for this Firebase project. Enable it in Firebase Console → Authentication → Sign-in method, then try again."
+                            details.contains("EMAIL_EXISTS", ignoreCase = true) ->
+                                "An account already uses this email. Choose Sign in instead."
+                            details.contains("WEAK_PASSWORD", ignoreCase = true) ->
+                                "Choose a stronger password and try again."
+                            else -> details.ifBlank { "Sign in failed. Check your connection and try again." }
+                        }
+                    }
                 }
             },
             modifier = Modifier.fillMaxWidth(),
