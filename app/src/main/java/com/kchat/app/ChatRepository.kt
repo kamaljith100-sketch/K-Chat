@@ -245,9 +245,11 @@ class ChatRepository(private val db: FirebaseFirestore) {
         senderId: String,
         senderName: String,
         roomName: String,
+        audioOnly: Boolean,
         onResult: (Result<Unit>) -> Unit,
     ) {
-        writeMessage(conversationId, senderId, senderName, "Video call invitation", "call", roomName, onResult)
+        val body = if (audioOnly) "Audio call invitation" else "Video call invitation"
+        writeMessage(conversationId, senderId, senderName, body, "call", roomName, onResult)
     }
 
     private fun writeMessage(

@@ -1,8 +1,12 @@
 package com.kchat.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +36,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.VideoCall
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -73,6 +78,14 @@ import java.net.URL
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
+    private data class PendingCall(
+        val roomName: String,
+        val displayName: String,
+        val audioOnly: Boolean,
+    )
+
+    private var pendingCall: PendingCall? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val firebaseConfigured = FirebaseApp.initializeApp(this) != null
@@ -91,15 +104,54 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startCall(roomName: String, displayName: String) {
+    private fun startCall(roomName: String, displayName: String, audioOnly: Boolean) {
+        val requiredPermissions = if (audioOnly) {
+            arrayOf(Manifest.permission.RECORD_AUDIO)
+        } else {
+            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+        }
+        val missingPermissions = requiredPermissions.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missingPermissions.isNotEmpty()) {
+            pendingCall = PendingCall(roomName, displayName, audioOnly)
+            requestPermissions(missingPermissions.toTypedArray(), CALL_PERMISSION_REQUEST)
+            return
+        }
+        launchCall(PendingCall(roomName, displayName, audioOnly))
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != CALL_PERMISSION_REQUEST) return
+        val call = pendingCall
+        pendingCall = null
+        if (call == null) return
+        if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+            launchCall(call)
+        } else {
+            Toast.makeText(this, "Allow microphone${if (call.audioOnly) "" else " and camera"} access to start the call.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun launchCall(call: PendingCall) {
         val options = JitsiMeetConferenceOptions.Builder()
             .setServerURL(URL("https://meet.jit.si"))
-            .setRoom(roomName)
+            .setRoom(call.roomName)
             .setUserInfo(JitsiMeetUserInfo(Bundle().apply {
-                putString("displayName", displayName)
+                putString("displayName", call.displayName)
             }))
+            .setAudioOnly(call.audioOnly)
             .build()
         JitsiMeetActivity.launch(this, options)
+    }
+
+    companion object {
+        private const val CALL_PERMISSION_REQUEST = 712
     }
 }
 
@@ -125,7 +177,7 @@ private fun FirebaseSetupScreen() {
 private fun ChatApplication(
     auth: FirebaseAuth,
     db: FirebaseFirestore,
-    onStartCall: (String, String) -> Unit,
+    onStartCall: (String, String, Boolean) -> Unit,
 ) {
     val repository = remember(db) { ChatRepository(db) }
     var currentUser by remember { mutableStateOf(auth.currentUser) }
@@ -552,13 +604,27 @@ private fun ChatRoomScreen(
     profile: ChatProfile,
     repository: ChatRepository,
     onBack: () -> Unit,
-    onStartCall: (String, String) -> Unit,
+    onStartCall: (String, String, Boolean) -> Unit,
 ) {
     var messages by remember(conversation.id) { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var text by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var sending by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    fun inviteCall(audioOnly: Boolean) {
+        val room = "KChat-${UUID.randomUUID().toString().replace("-", "")}"
+        repository.sendCallInvite(
+            conversation.id,
+            currentUser.uid,
+            profile.displayName,
+            room,
+            audioOnly,
+        ) { result ->
+            result.onSuccess { onStartCall(room, profile.displayName, audioOnly) }
+                .onFailure { error = it.localizedMessage ?: "Unable to start call." }
+        }
+    }
 
     DisposableEffect(conversation.id) {
         val listener = repository.observeMessages(conversation.id) { result ->
@@ -595,14 +661,11 @@ private fun ChatRoomScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        val room = "KChat-${UUID.randomUUID().toString().replace("-", "")}"
-                        repository.sendCallInvite(conversation.id, currentUser.uid, profile.displayName, room) { result ->
-                            result.onSuccess { onStartCall(room, profile.displayName) }
-                                .onFailure { error = it.localizedMessage ?: "Unable to start call." }
-                        }
-                    }) {
-                        Icon(Icons.Filled.Call, contentDescription = "Start video call")
+                    IconButton(onClick = { inviteCall(true) }) {
+                        Icon(Icons.Filled.Call, contentDescription = "Start audio call")
+                    }
+                    IconButton(onClick = { inviteCall(false) }) {
+                        Icon(Icons.Filled.VideoCall, contentDescription = "Start video call")
                     }
                 },
             )
@@ -624,7 +687,7 @@ private fun ChatRoomScreen(
                         MessageBubble(
                             message = message,
                             isMine = message.senderId == currentUser.uid,
-                            onJoinCall = { room -> onStartCall(room, profile.displayName) },
+                            onJoinCall = { room, audioOnly -> onStartCall(room, profile.displayName, audioOnly) },
                         )
                     }
                 }
@@ -671,7 +734,7 @@ private fun ChatRoomScreen(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage, isMine: Boolean, onJoinCall: (String) -> Unit) {
+private fun MessageBubble(message: ChatMessage, isMine: Boolean, onJoinCall: (String, Boolean) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
@@ -689,8 +752,11 @@ private fun MessageBubble(message: ChatMessage, isMine: Boolean, onJoinCall: (St
                     Spacer(Modifier.height(3.dp))
                 }
                 if (message.kind == "call" && message.roomName != null) {
-                    Text("Video call invitation")
-                    TextButton(onClick = { onJoinCall(message.roomName) }) { Text("Join video call") }
+                    val audioOnly = message.body.startsWith("Audio", ignoreCase = true)
+                    Text(if (audioOnly) "Audio call invitation" else "Video call invitation")
+                    TextButton(onClick = { onJoinCall(message.roomName, audioOnly) }) {
+                        Text(if (audioOnly) "Join audio call" else "Join video call")
+                    }
                 } else {
                     Text(message.body, color = MaterialTheme.colorScheme.onSurface)
                 }
