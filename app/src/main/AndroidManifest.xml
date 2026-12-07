@@ -7,7 +7,7 @@
         android:label="K-Chat"
         android:allowBackup="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        tools:replace="android:allowBackup">
+        tools:replace="android:allowBackup,android:label">
         <activity
             android:name=".MainActivity"
             android:exported="true"
